@@ -1,0 +1,13 @@
+"""Núcleo DSP: independiente de GUI y de hardware (solo numpy/scipy)."""
+from .weighting import FrequencyWeighting, weighting_response_db
+from .octave import OctaveFilterBank, band_center_frequencies, band_edges
+from .detectors import TimeWeighting, Calibration, level_db, P_REF
+from .statistics import LevelStatistics, leq_from_levels
+from .meter import SoundLevelMeter
+
+__all__ = [
+    "FrequencyWeighting", "weighting_response_db",
+    "OctaveFilterBank", "band_center_frequencies", "band_edges",
+    "TimeWeighting", "Calibration", "level_db", "P_REF",
+    "LevelStatistics", "leq_from_levels", "SoundLevelMeter",
+]

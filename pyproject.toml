@@ -1,0 +1,14 @@
+[project]
+name = "acoustic-meter"
+version = "0.1.0"
+description = "Software de medición y análisis acústico (IEC 61672 / IEC 61260)"
+requires-python = ">=3.10"
+dependencies = ["numpy", "scipy"]
+
+[project.optional-dependencies]
+gui = ["PySide6", "pyqtgraph", "sounddevice"]
+dev = ["pytest", "pyinstaller"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
