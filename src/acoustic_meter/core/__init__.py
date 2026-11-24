@@ -4,6 +4,7 @@ from .octave import OctaveFilterBank, band_center_frequencies, band_edges
 from .detectors import TimeWeighting, Calibration, level_db, P_REF
 from .statistics import LevelStatistics, leq_from_levels
 from .meter import SoundLevelMeter
+from .resampler import StreamingUpsampler, internal_rate
 
 __all__ = [
     "FrequencyWeighting", "weighting_response_db",
