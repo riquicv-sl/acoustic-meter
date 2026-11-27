@@ -13,7 +13,7 @@ Todo lo numérico de este documento (tablas de ventanas, factores de escala, rel
 |---|-----------|--------|--------|
 | 1 | Ventanas FFT con constantes (CG, ENBW) | `core/windows.py` | **implementado (v0.3)** |
 | 2 | Espectro de banda angosta con escalas amplitud / RMS / potencia / PSD / ASD | `core/spectrum.py` | **implementado (v0.3)** |
-| 3 | Promediado (lineal, exponencial, infinito) y retención de picos | `core/averaging.py` | por implementar |
+| 3 | Promediado (lineal, exponencial, infinito) y retención de picos | `core/averaging.py` | **implementado (v0.4)** |
 | 4 | Calibración y compensación de micrófono | `core/calibration.py` | extender `Calibration` |
 | 5 | Vista de espectro en tiempo real (RTA) y espectrograma | `ui/spectrum_view.py`, `ui/spectrogram_view.py` | por implementar |
 | 6 | Diálogo de calibración | `ui/calibration_dialog.py` | por implementar |
@@ -215,6 +215,18 @@ $$\sigma_{\text{dB}} \approx \frac{4{,}34}{\sqrt{K}}$$
 
 (por ejemplo ±1,1 dB con $K = 16$; el solape reduce el $K$ efectivo).
 
+**Forma exacta y verificación (paso 2.2).** Cada línea de la potencia promediada sigue una chi-cuadrado de $2K$ grados de libertad, y su desviación típica en dB es $\sigma_{\text{dB}} = 4{,}343\sqrt{\psi'(K)}$ ($\psi'$ = trigamma), que tiende a $4{,}34/\sqrt{K}$ para $K$ grande. Con $K$ efectivo igual a $M$ (lineal), $(2-\alpha)/\alpha$ (exponencial) o $n$ (infinito). Medido con ruido blanco y Hann sin solape:
+
+| Caso | Medido (dB, 3 semillas) | Teórico (dB) |
+|------|-------------------------|--------------|
+| Periodograma crudo | 5,52 – 5,87 | 5,57 |
+| Lineal, $M = 16$ | 1,04 – 1,18 | 1,10 |
+| Exponencial, $\tau$ = 0,125 s, $K_{\text{ef}}$ = 11,7 | 1,23 – 1,34 | 1,29 |
+
+Promediar en dB en vez de en potencia subestima el ruido en **2,49 dB** (teórico 2,51 dB, constante de Euler-Mascheroni); por eso el código solo acepta potencia.
+
+**Costo del modo lineal.** Guarda los $M$ últimos cuadros: con $M$ = 64 y 4097 líneas ocupa 2,2 MB y tarda 11 µs por cuadro, pero con $M$ = 1000 (máximo de SpectraPLUS) y 16385 líneas ocupa unos **135 MB**. Para ventanas largas se recomienda el modo exponencial o el infinito, que solo guardan un espectro.
+
 **Retención de picos** con caída de $r$ dB/s (SpectraPLUS: Fast 32, Medium 20, Slow 4, Forever):
 
 $$\hat P_k \leftarrow \max\!\left(P_k,\ \hat P_k\,10^{-rH/(10 f_s)}\right)$$
@@ -315,7 +327,7 @@ Interfaz (Fase 2): `SpectrumView` (pyqtgraph, eje de frecuencia lineal o logarí
 | Paso | Contenido | Prueba que lo cierra |
 |------|-----------|----------------------|
 | 2.1 | `windows.py` y `spectrum.py` con las cuatro escalas | #1 a #4 y #7: **cumplidas** (56 tests) |
-| 2.2 | `averaging.py` y retención de picos | #7 y pruebas de caída |
+| 2.2 | `averaging.py` y retención de picos | estadística chi-cuadrado y caída en dB/s: **cumplidas** (74 tests) |
 | 2.3 | Calibración y `MicCompensation` | #6 |
 | 2.4 | Validación cruzada FFT frente a sonómetro | #5 |
 | 2.5 | `SpectrumView`, `SpectrogramView` y `CalibrationDialog` | #8 y revisión visual en un equipo con PySide6 |

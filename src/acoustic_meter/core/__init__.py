@@ -7,6 +7,7 @@ from .meter import SoundLevelMeter
 from .resampler import StreamingUpsampler, internal_rate
 from .windows import get_window, WindowSpec
 from .spectrum import SpectrumAnalyzer
+from .averaging import SpectralAverager, PeakHold, PEAK_RATES
 
 __all__ = [
     "FrequencyWeighting", "weighting_response_db",
