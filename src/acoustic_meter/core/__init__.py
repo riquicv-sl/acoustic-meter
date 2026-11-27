@@ -8,6 +8,8 @@ from .resampler import StreamingUpsampler, internal_rate
 from .windows import get_window, WindowSpec
 from .spectrum import SpectrumAnalyzer
 from .averaging import SpectralAverager, PeakHold, PEAK_RATES
+from .calibration import (CalibrationResult, MicCompensation, measure_calibrator,
+                          overload_detected, save_calibration, load_calibration)
 
 __all__ = [
     "FrequencyWeighting", "weighting_response_db",

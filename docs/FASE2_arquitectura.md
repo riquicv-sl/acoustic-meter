@@ -14,7 +14,7 @@ Todo lo numérico de este documento (tablas de ventanas, factores de escala, rel
 | 1 | Ventanas FFT con constantes (CG, ENBW) | `core/windows.py` | **implementado (v0.3)** |
 | 2 | Espectro de banda angosta con escalas amplitud / RMS / potencia / PSD / ASD | `core/spectrum.py` | **implementado (v0.3)** |
 | 3 | Promediado (lineal, exponencial, infinito) y retención de picos | `core/averaging.py` | **implementado (v0.4)** |
-| 4 | Calibración y compensación de micrófono | `core/calibration.py` | extender `Calibration` |
+| 4 | Calibración y compensación de micrófono | `core/calibration.py` | **implementado (v0.5)** |
 | 5 | Vista de espectro en tiempo real (RTA) y espectrograma | `ui/spectrum_view.py`, `ui/spectrogram_view.py` | por implementar |
 | 6 | Diálogo de calibración | `ui/calibration_dialog.py` | por implementar |
 
@@ -61,6 +61,8 @@ SpectraPLUS ofrece además Bartlett, Hamming y Parzen. Su guía recomienda Hanni
 ### 2.4 Interpolación de la compensación de micrófono
 
 SpectraPLUS interpola con spline cúbica y advierte en su propio manual de «excursiones inesperadas». Se usará interpolación **PCHIP en frecuencia logarítmica**, que no sobreoscila. El formato de archivo (dos columnas: Hz y dB, con `;` para comentarios) se mantiene compatible con el de SpectraPLUS.
+
+Comportamiento implementado (`MicCompensation`): la tabla pasa exactamente por sus puntos; fuera de su rango **se mantiene el valor del extremo** (no se extrapola); la continua (0 Hz) toma el offset del primer punto; el comentario `;SPLINE OFF` cambia a interpolación lineal en log f; se aceptan separadores de tabulador o espacios y coma decimal (`2,25`); se rechazan tablas con menos de 3 puntos, frecuencias repetidas, decrecientes, nulas o no finitas, indicando la línea del error. Una prueba con un escalón de 0 a 10 dB confirma que PCHIP no sobreoscila (la curva queda entre 0 y 10 dB y es monótona).
 
 ---
 
@@ -256,6 +258,20 @@ Conversión de nivel digital a SPL, con $K$ constante tras calibrar:
 
 $$L_{\text{SPL}} = L_{\text{dBFS}} + K, \qquad K = L_{\text{cal}} - L_{\text{dBFS,cal}}$$
 
+**Verificación implementada (paso 2.3, `core/calibration.py`).** `measure_calibrator()` registra 5 s o más y devuelve un resultado que se acepta o se rechaza con motivo. Comprobaciones, en este orden:
+
+| Comprobación | Umbral por defecto | Motivo de rechazo |
+|--------------|--------------------|-------------------|
+| Sobrecarga | alguna muestra con $\lvert x\rvert \ge 0{,}99$ | reducir la ganancia de entrada |
+| Frecuencia del pico | dentro de ±3 % de la nominal | no se detecta el tono del calibrador |
+| Nivel mínimo | ≥ −60 dBFS | aumentar la ganancia |
+| Relación señal/ruido | ≥ 15 dB (tono frente al resto del espectro) | ruido o zumbido excesivo |
+| Estabilidad | desviación entre ventanas de 1 s ≤ 0,05 dB respecto a la mediana | falta de estabilidad |
+
+El RMS del tono es de **banda estrecha**: FFT Flat-top, suma de las líneas del lóbulo principal dividida por el ENBW. Un zumbido de 50 Hz 6 dB por debajo del tono inflaría ~1 dB un RMS de banda ancha; el de banda estrecha lo ignora (error < 0,02 dB en la prueba). Barrido de validación con tasas de 44,1, 48 y 96 kHz, calibrador desplazado de 997,1 a 1002,3 Hz y niveles de −10 a −50 dBFS: **error máximo 0,0016 dB** entre las calibraciones aceptadas. El umbral de estabilidad acepta saltos de 0,05 dB y rechaza los de 0,1 dB.
+
+El resultado se guarda en un archivo JSON de sesión (factor, desplazamiento dBFS→SPL, nivel y frecuencia del calibrador, corrección de presión, dispositivo y fecha UTC). Una calibración rechazada no se puede guardar ni convertir en `Calibration`.
+
 ### 6.2 Advertencias de la interfaz
 
 - **Cambio de ganancia:** SpectraPLUS advierte que la calibración deja de ser válida si se mueve el control de entrada de la tarjeta, y el sistema operativo no permite leerlo. La interfaz mostrará un aviso permanente y pedirá recalibrar.
@@ -328,7 +344,7 @@ Interfaz (Fase 2): `SpectrumView` (pyqtgraph, eje de frecuencia lineal o logarí
 |------|-----------|----------------------|
 | 2.1 | `windows.py` y `spectrum.py` con las cuatro escalas | #1 a #4 y #7: **cumplidas** (56 tests) |
 | 2.2 | `averaging.py` y retención de picos | estadística chi-cuadrado y caída en dB/s: **cumplidas** (74 tests) |
-| 2.3 | Calibración y `MicCompensation` | #6 |
+| 2.3 | Calibración y `MicCompensation` | #6: **cumplida** (error ≤ 0,1 dB; 0,0016 dB medido; 99 tests) |
 | 2.4 | Validación cruzada FFT frente a sonómetro | #5 |
 | 2.5 | `SpectrumView`, `SpectrogramView` y `CalibrationDialog` | #8 y revisión visual en un equipo con PySide6 |
 
