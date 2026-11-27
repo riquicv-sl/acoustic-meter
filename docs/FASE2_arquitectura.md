@@ -1,0 +1,338 @@
+# Fase 2: Arquitectura de FFT, espectro, calibración y ponderaciones
+
+**Proyecto:** Acoustic Meter · **Versión del documento:** 1.0 (2026-11-25) · **Base:** núcleo DSP v0.2 (auditado, 27 tests)
+**Referencias funcionales:** *SpectraPLUS 5 Users Guide* (cap. 7, 8 y 9). ARTA no se consultó para esta fase.
+
+Todo lo numérico de este documento (tablas de ventanas, factores de escala, relación de Parseval) se **verificó con código** antes de escribirlo. Donde un valor viene de memoria o de otra fuente, se indica.
+
+---
+
+## 1. Alcance de la Fase 2
+
+| # | Entregable | Módulo | Estado |
+|---|-----------|--------|--------|
+| 1 | Ventanas FFT con constantes (CG, ENBW) | `core/windows.py` | por implementar |
+| 2 | Espectro de banda angosta con escalas amplitud / RMS / potencia / PSD | `core/spectrum.py` | por implementar |
+| 3 | Promediado (lineal, exponencial, infinito) y retención de picos | `core/averaging.py` | por implementar |
+| 4 | Calibración y compensación de micrófono | `core/calibration.py` | extender `Calibration` |
+| 5 | Vista de espectro en tiempo real (RTA) y espectrograma | `ui/spectrum_view.py`, `ui/spectrogram_view.py` | por implementar |
+| 6 | Diálogo de calibración | `ui/calibration_dialog.py` | por implementar |
+
+Fuera de alcance (Fase 3 en adelante): analizador de octavas en la UI, exportación de reportes, fase y función de transferencia de dos canales.
+
+---
+
+## 2. Decisiones de diseño
+
+### 2.1 Dónde se calcula la FFT
+
+| Opción | Ventaja | Inconveniente | Decisión |
+|--------|---------|---------------|----------|
+| FFT a la tasa de entrada (48 kHz) | Menos CPU; no hay información útil sobre 24 kHz | Distinta tasa que el sonómetro | **Elegida** |
+| FFT a la tasa interna (96 kHz) | Misma señal que el sonómetro | Duplica la CPU sin ganar información | Descartada |
+
+La ponderación espectral A/C/Z **no usa filtros digitales**: se suma en dB la respuesta analítica `weighting_response_db(f_k)` a cada línea. Así no hay alabeo de la transformada bilineal y el espectro ponderado es exacto a cualquier frecuencia.
+
+### 2.2 Octavas: filtros o FFT
+
+SpectraPLUS deriva las bandas de octava repartiendo las líneas de la FFT entre las bandas (cap. 8, *Octave Scaling*); por eso el número de bandas depende del tamaño de la FFT (16384 puntos → 31 bandas de 1/3). Es práctico, pero no es el método de la IEC 61260.
+
+| Criterio | Banco de filtros (ya implementado) | Bandas desde FFT |
+|----------|-----------------------------------|------------------|
+| Conformidad IEC 61260 | Sí (Butterworth, base 10) | No demostrable |
+| Resolución en bajas frecuencias | Fija por banda | Limitada por N |
+| Costo | Medio (9,6 % CPU medido con 1/3 de octava) | Bajo |
+| Uso en el software | **Mediciones normadas** | **Vista rápida**, rotulada «no normativo» |
+
+### 2.3 Ventanas
+
+Constantes calculadas con `scipy.signal.windows` (N = 4096, ventana periódica). El escalopeo es la pérdida de amplitud de un tono situado a medio bin; se midió con un tono real.
+
+| Ventana | CG (ganancia coherente) | ENBW (bins) | Escalopeo (dB) | Uso recomendado |
+|---------|------------------------|-------------|----------------|-----------------|
+| Rectangular (Uniform) | 1,000 | 1,00 | 3,92 | Señales síncronas, máxima resolución |
+| **Hann** | 0,500 | 1,50 | 1,42 | **Por defecto**: ruido y análisis general |
+| Blackman-Harris | 0,359 | 2,00 | 0,83 | Gran rango dinámico, distorsión |
+| Flat-top | 0,216 | 3,77 | 0,01 | Amplitud exacta de tonos |
+| Kaiser (β = 14) | 0,332 | 2,16 | 0,71 | Compromiso ajustable |
+
+SpectraPLUS ofrece además Bartlett, Hamming y Parzen. Su guía recomienda Hanning o Blackman para ruido y distorsión, y Flat-top para amplitud de alta exactitud; la elección por defecto coincide con esa recomendación.
+
+### 2.4 Interpolación de la compensación de micrófono
+
+SpectraPLUS interpola con spline cúbica y advierte en su propio manual de «excursiones inesperadas». Se usará interpolación **PCHIP en frecuencia logarítmica**, que no sobreoscila. El formato de archivo (dos columnas: Hz y dB, con `;` para comentarios) se mantiene compatible con el de SpectraPLUS.
+
+---
+
+## 3. Flujo de señal
+
+```mermaid
+%%{init: {'theme':'base','themeVariables':{'background':'#ffffff','primaryColor':'#f8fafc','primaryBorderColor':'#1f2937','primaryTextColor':'#111827','lineColor':'#1f2937','fontFamily':'Arial'},'flowchart':{'curve':'step','htmlLabels':false}}}%%
+flowchart TD
+    A[/"Micrófono / tarjeta de sonido"/] --> B["Callback PortAudio: copia y encola"]
+    B --> C["Cola acotada"]
+    C --> D["AudioWorker (QThread)"]
+    D --> E["Calibración: muestras a Pa"]
+    E --> F["Divide el bloque calibrado en dos ramas paralelas"]
+    F -- "Sonómetro" --> G["Sobremuestreo x2 (96 kHz)"]
+    G --> H["Ponderación A/C/Z (IIR)"]
+    H --> I["Detector F/S/I"]
+    I --> J["Estadística: Leq, Lmax, Lmin, LN"]
+    F -- "Espectro" --> K["Búfer circular (tasa de entrada)"]
+    K --> L["Ventana y FFT"]
+    L --> M["Escalado: amplitud, RMS, potencia o PSD"]
+    M --> N["Compensación de micrófono y ponderación"]
+    N --> O["Promediado y retención de picos"]
+    J --> P["Señales Qt"]
+    O --> P
+    P --> Q[/"UI: medidores, espectro, espectrograma"/]
+```
+
+Las dos ramas se alimentan del mismo bloque calibrado, pero **cada una trabaja a su tasa**: el sonómetro a 96 kHz (para cumplir IEC 61672) y el espectro a la tasa de entrada.
+
+```mermaid
+%%{init: {'theme':'base','themeVariables':{'background':'#ffffff','primaryColor':'#f8fafc','primaryBorderColor':'#1f2937','primaryTextColor':'#111827','lineColor':'#1f2937','fontFamily':'Arial'},'flowchart':{'curve':'step','htmlLabels':false}}}%%
+flowchart TD
+    A["Espectro de potencia P_k del cuadro actual"] --> B{"¿Modo de promediado?"}
+    B -- "Lineal (N bloques)" --> C["Media móvil de N cuadros"]
+    B -- "Exponencial (F / S)" --> D["S = alfa P + (1 - alfa) S anterior"]
+    B -- "Infinito" --> E["Media corrida: S + (P - S) / n"]
+    C --> F["Espectro promediado"]
+    D --> F
+    E --> F
+    A --> G{"¿Retención de picos activa?"}
+    G -- "Sí" --> H["Pico = máx(P, pico anterior con caída)"]
+    G -- "No" --> I["Sin traza de picos"]
+    F --> J[/"Vista de espectro"/]
+    H --> J
+```
+
+Arquitectura por capas (MVC), con la dirección de las dependencias:
+
+```mermaid
+%%{init: {'theme':'base','themeVariables':{'background':'#ffffff','primaryColor':'#f8fafc','primaryBorderColor':'#1f2937','primaryTextColor':'#111827','lineColor':'#1f2937','fontFamily':'Arial'},'flowchart':{'curve':'step','htmlLabels':false}}}%%
+flowchart LR
+    V["Vista: ui/ (PySide6, pyqtgraph)"] --> C["Controlador: controllers/"]
+    C --> M["Modelo: core/ (numpy, scipy)"]
+    C --> W["Adquisición: audio/ (sounddevice)"]
+    W --> C
+    C --> V
+```
+
+`core/` no importa Qt ni sounddevice, de modo que todo el cálculo se prueba sin interfaz ni hardware.
+
+---
+
+## 4. Matemática de la FFT
+
+### 4.1 Definiciones
+
+Para un cuadro de $N$ muestras $x[n]$ (en Pa), ventana $w[n]$ y frecuencia de muestreo $f_s$:
+
+$$X[k] = \sum_{n=0}^{N-1} w[n]\,x[n]\,e^{-j2\pi kn/N}, \qquad f_k = k\,\Delta f, \qquad \Delta f = \frac{f_s}{N}$$
+
+Hay $N/2$ líneas útiles. La duración del cuadro es $T = N/f_s$. Con $f_s = 48\ \mathrm{kHz}$:
+
+| $N$ | 2048 | 4096 | 8192 | 16384 | 32768 |
+|-----|------|------|------|-------|-------|
+| $\Delta f$ (Hz) | 23,44 | 11,72 | 5,86 | 2,93 | 1,46 |
+| $T$ (ms) | 42,7 | 85,3 | 170,7 | 341,3 | 682,7 |
+
+Constantes de la ventana (sumas sobre $n$):
+
+$$\mathrm{CG} = \frac{1}{N}\sum w[n], \qquad \mathrm{ENBW}_{\text{bins}} = \frac{N\sum w^2[n]}{\left(\sum w[n]\right)^2}, \qquad \mathrm{ENBW}_{\text{Hz}} = \mathrm{ENBW}_{\text{bins}}\,\Delta f$$
+
+### 4.2 Escalas de salida (unilaterales)
+
+| Escala | Fórmula (líneas $k \neq 0,\ N/2$) | Unidad | Uso |
+|--------|-----------------------------------|--------|-----|
+| Amplitud (pico) | $A_k = \dfrac{2\,\lvert X[k]\rvert}{\sum w}$ | Pa | Tonos |
+| RMS | $A_k/\sqrt{2}$ | Pa | Tonos, nivel en dB SPL |
+| Espectro de potencia | $P_k = \dfrac{2\,\lvert X[k]\rvert^2}{\left(\sum w\right)^2}$ | Pa² | Tonos |
+| Densidad espectral (PSD) | $S_k = \dfrac{2\,\lvert X[k]\rvert^2}{f_s\sum w^2}$ | Pa²/Hz | **Ruido** |
+
+Las líneas $k=0$ y $k=N/2$ no se duplican. La relación entre potencia y densidad es
+
+$$S_k = \frac{P_k}{\mathrm{ENBW}_{\text{Hz}}}$$
+
+Nivel por línea: $L_k = 10\log_{10}\!\left(P_k/p_0^2\right)$ con $p_0 = 20\ \mu\mathrm{Pa}$. SpectraPLUS ofrece la PSD en unidades²/Hz o unidades/√Hz (cap. 8, *Power Spectral Density*); aquí se admiten ambas, siendo la segunda $\sqrt{S_k}$.
+
+### 4.3 Verificación numérica (resultados reales)
+
+**Amplitud de un tono de 1 Pa de pico** (N = 8192, $f_s$ = 96 kHz), en el centro de un bin y a medio bin:
+
+| Ventana | Centro (dB) | Medio bin (dB) |
+|---------|-------------|----------------|
+| Rectangular | 0,000 | −3,921 |
+| Hann | 0,000 | −1,424 |
+| Blackman-Harris | 0,000 | −0,826 |
+| Flat-top | 0,000 | −0,010 |
+| Kaiser (β = 14) | 0,000 | −0,713 |
+
+**PSD de ruido blanco** (varianza 1 Pa², Hann, 50 % de solape, promediado): medida $2{,}082\times10^{-5}$ Pa²/Hz frente a $2{,}083\times10^{-5}$ teórica, es decir, $\sigma^2/(f_s/2)$.
+
+**Potencia total (Parseval).** La suma de $P_k$ **no** da la media cuadrática: la sobreestima en el factor ENBW, porque la potencia de un tono se reparte en varias líneas. La forma correcta es
+
+$$\overline{p^2} = \sum_k S_k\,\Delta f = \frac{1}{\mathrm{ENBW}_{\text{bins}}}\sum_k P_k$$
+
+Prueba con una señal de media cuadrática 1,084 Pa² y Hann (ENBW = 1,5): $\sum P_k = 1{,}625$ (error de +1,76 dB); $\sum P_k/\mathrm{ENBW} = 1{,}0834$ y $\sum S_k\Delta f = 1{,}0834$ (coinciden con la referencia salvo el error de estimación del propio cuadro). Este es el cálculo que usará el medidor de potencia total y las bandas derivadas de la FFT.
+
+### 4.4 Ponderación y compensación en el dominio de la frecuencia
+
+$$L_k^{\,\text{pond}} = L_k + W_X(f_k) - C_{\text{mic}}(f_k)$$
+
+con $W_X$ la respuesta analítica A, C o Z (dB) y $C_{\text{mic}}$ el offset del micrófono, que se **resta** (convención de SpectraPLUS). El nivel total ponderado se obtiene sumando en potencia, nunca en dB:
+
+$$L_{\text{total}} = 10\log_{10}\!\left(\frac{1}{p_0^2\,\mathrm{ENBW}_{\text{bins}}}\sum_k P_k\,10^{\,(W_X(f_k)-C_{\text{mic}}(f_k))/10}\right)$$
+
+### 4.5 Bandas fraccionarias desde la FFT (vista rápida)
+
+Para una banda $[f_1, f_2)$ se integra la PSD, con peso fraccionario en las líneas de borde:
+
+$$\overline{p^2}_{\text{banda}} = \sum_{k:\ f_1 \le f_k < f_2} S_k\,\Delta f$$
+
+Una banda solo es válida si contiene al menos 3 líneas; con menos se oculta en vez de mostrar un valor poco fiable.
+
+---
+
+## 5. Promediado y retención de picos
+
+**Regla:** se promedia siempre en el dominio de la **potencia** ($P_k$ o $S_k$), nunca en dB.
+
+| Modo | Fórmula | Parámetro |
+|------|---------|-----------|
+| Lineal (N bloques) | $\bar P_n = \dfrac{1}{M}\sum_{j=0}^{M-1} P_{n-j}$ | $M$ cuadros |
+| Exponencial | $\bar P_n = \alpha P_n + (1-\alpha)\bar P_{n-1}$, con $\alpha = 1 - e^{-H/(f_s\tau)}$ | $\tau$: Fast 0,125 s, Slow 1 s |
+| Infinito | $\bar P_n = \bar P_{n-1} + \dfrac{P_n - \bar P_{n-1}}{n}$ | reinicio manual |
+
+$H$ es el avance (hop) entre cuadros. SpectraPLUS expresa sus modos SLM como velocidades de caída (Fast 32, Medium 20, Slow 4 dB/s); la constante equivalente es $\tau = 4{,}343/r$ (0,136 s, 0,217 s y 1,086 s), cercana a los 0,125 s y 1 s de la IEC 61672. Se adoptan los valores de la norma.
+
+**Solape.** $H = N(1-r)$ con $r$ la fracción de solape. Recomendación: Hann 50 %, Blackman-Harris y Flat-top 66–75 %. Con $K$ promedios independientes la incertidumbre estadística de una estimación de ruido es aproximadamente
+
+$$\sigma_{\text{dB}} \approx \frac{4{,}34}{\sqrt{K}}$$
+
+(por ejemplo ±1,1 dB con $K = 16$; el solape reduce el $K$ efectivo).
+
+**Retención de picos** con caída de $r$ dB/s (SpectraPLUS: Fast 32, Medium 20, Slow 4, Forever):
+
+$$\hat P_k \leftarrow \max\!\left(P_k,\ \hat P_k\,10^{-rH/(10 f_s)}\right)$$
+
+El promediado vectorial (síncrono) requiere disparo (*trigger*) para dar resultados con sentido; queda para una fase posterior.
+
+---
+
+## 6. Calibración
+
+### 6.1 Procedimiento
+
+Basado en el cap. 8 de SpectraPLUS (*Calibration*), con dos mejoras de rigor:
+
+1. Aplicar el calibrador (94 dB a 1 kHz, o 114 dB a 250 Hz con pistófono) y no cambiar la ganancia de entrada después.
+2. Adquirir 5 s (SpectraPLUS usa 1 s) y medir el RMS **de banda estrecha** alrededor de la frecuencia del calibrador, para rechazar ruido de fondo.
+3. Calcular el factor y verificar estabilidad: la desviación entre ventanas de 1 s debe ser menor de 0,05 dB; si no, se rechaza la calibración.
+4. Guardar el factor, la fecha y el dispositivo en un archivo de sesión.
+
+$$k_{\text{cal}} = \frac{p_{\text{rms,cal}}}{x_{\text{rms}}}\ \left[\tfrac{\text{Pa}}{\text{FS}}\right], \qquad p_{\text{rms,cal}} = p_0\,10^{L_{\text{cal}}/20}$$
+
+Con la sensibilidad del micrófono $S$ (mV/Pa) y la tensión de plena escala $V_{FS}$ de la entrada:
+
+$$k_{\text{cal}} = \frac{V_{FS}}{S\cdot 10^{-3}}$$
+
+Conversión de nivel digital a SPL, con $K$ constante tras calibrar:
+
+$$L_{\text{SPL}} = L_{\text{dBFS}} + K, \qquad K = L_{\text{cal}} - L_{\text{dBFS,cal}}$$
+
+### 6.2 Advertencias de la interfaz
+
+- **Cambio de ganancia:** SpectraPLUS advierte que la calibración deja de ser válida si se mueve el control de entrada de la tarjeta, y el sistema operativo no permite leerlo. La interfaz mostrará un aviso permanente y pedirá recalibrar.
+- **Sobrecarga:** se marca un cuadro si $\max\lvert x\rvert \ge 0{,}99$ (plena escala) y se cuenta en la barra de estado.
+- **Calibrador a gran altitud:** el nivel de un pistófono depende de la presión estática; se incluye un campo de corrección para el valor que indique el certificado del calibrador (a la altitud de Quito esa corrección no es despreciable).
+- **Sin calibrar:** los niveles se muestran en dBFS con la etiqueta «sin calibrar», nunca como dB SPL.
+
+---
+
+## 7. Diseño de clases (interfaces)
+
+```python
+# core/windows.py
+@dataclass(frozen=True)
+class WindowSpec:
+    name: str
+    cg: float            # ganancia coherente
+    enbw_bins: float     # ancho de banda equivalente de ruido
+    scallop_db: float    # escalopeo a medio bin
+
+def get_window(name: str, n: int) -> tuple[np.ndarray, WindowSpec]: ...
+
+# core/spectrum.py
+class SpectrumAnalyzer:
+    def __init__(self, fs, n_fft=8192, window="hann", overlap=0.5,
+                 scale="rms",            # 'amplitude' | 'rms' | 'power' | 'psd'
+                 weighting="Z", mic_comp=None): ...
+    def push(self, block: np.ndarray) -> list[np.ndarray]: ...  # espectros listos
+    freqs: np.ndarray                                              # f_k
+
+# core/averaging.py
+class SpectralAverager:
+    def __init__(self, mode="exp", m=8, tau=0.125, hop_s=0.0): ...
+    def update(self, power: np.ndarray) -> np.ndarray: ...
+    def reset(self) -> None: ...
+
+class PeakHold:
+    def __init__(self, rate_db_s: float | None, hop_s: float): ...
+    def update(self, power: np.ndarray) -> np.ndarray: ...
+
+# core/calibration.py
+class MicCompensation:
+    @classmethod
+    def from_file(cls, path) -> "MicCompensation": ...   # Hz<TAB>dB, PCHIP en log f
+    def offset_db(self, freqs) -> np.ndarray: ...
+```
+
+Interfaz (Fase 2): `SpectrumView` (pyqtgraph, eje de frecuencia lineal o logarítmico, dB o lineal, marcadores y cursor), `SpectrogramView` (matriz circular de $n_t \times n_f$ mostrada con `ImageItem`, paleta en dB con niveles fijos, actualización a 20–30 FPS) y `CalibrationDialog` (nivel del calibrador, medición, aceptar o rechazar según la estabilidad).
+
+---
+
+## 8. Plan de pruebas y criterios de aceptación
+
+| # | Prueba | Criterio |
+|---|--------|----------|
+| 1 | Tono de 94 dB, Flat-top, a frecuencias arbitrarias | Error de amplitud ≤ 0,1 dB |
+| 2 | Mismo tono con Hann, a medio bin | Escalopeo ≤ 1,45 dB |
+| 3 | Ruido blanco calibrado, PSD promediada | Error ≤ 0,5 dB frente a $\sigma^2/(f_s/2)$ |
+| 4 | Parseval: $\sum S_k\Delta f$ frente a media cuadrática temporal | ≤ 0,1 dB |
+| 5 | Ruido rosa: nivel total ponderado A por FFT frente a Leq(A) del sonómetro | Diferencia ≤ 0,5 dB (comprueba dos caminos independientes) |
+| 6 | Calibración con tono de 94 dB | Error ≤ 0,1 dB |
+| 7 | Streaming: resultado igual con distintos tamaños de bloque | Diferencia nula (≤ 1e-9) |
+| 8 | CPU: FFT 8192 a 48 kHz, 50 % de solape, espectrograma abierto | Menos del 10 % de un núcleo |
+
+---
+
+## 9. Hoja de ruta de la Fase 2
+
+| Paso | Contenido | Prueba que lo cierra |
+|------|-----------|----------------------|
+| 2.1 | `windows.py` y `spectrum.py` con las cuatro escalas | #1 a #4 |
+| 2.2 | `averaging.py` y retención de picos | #7 y pruebas de caída |
+| 2.3 | Calibración y `MicCompensation` | #6 |
+| 2.4 | Validación cruzada FFT frente a sonómetro | #5 |
+| 2.5 | `SpectrumView`, `SpectrogramView` y `CalibrationDialog` | #8 y revisión visual en un equipo con PySide6 |
+
+---
+
+## 10. Limitaciones conocidas del núcleo v0.2
+
+Estas observaciones salen de nuestras propias mediciones, no de la auditoría:
+
+1. **Ponderación A digital a 96 kHz.** Frente al valor de diseño analítico, el error es −0,53 dB a 12,5 kHz, −1,11 dB a 16 kHz y −2,10 dB a 20 kHz. Es mucho mejor que a 48 kHz (−6,5 y −15,9 dB a 16 y 20 kHz), y según los límites de clase 1 que recuerdo cae dentro de tolerancia, pero **conviene confirmar esos límites en el texto de la norma**. Mejora posible: diseñar el filtro con corrección de alabeo.
+2. **Memoria de percentiles.** `LevelStatistics` guarda una lista que crece sin límite (8 valores por segundo). Se cambiará por un histograma de clases de 0,1 dB, con memoria acotada.
+3. **Detector Impulse en bucle de Python.** Cuesta 3,9 % de CPU en total, aceptable ahora; se vectorizará si hace falta.
+4. **Rechazo de imágenes del remuestreador.** El filtro FIR tiene −100,6 dB por encima de 26 kHz y rizado de ±0,0001 dB en 0–20 kHz (medido), pero el test automático solo exige −60 dB; se endurecerá.
+5. **Interfaz sin ejecutar.** PySide6, pyqtgraph y sounddevice no están instalados en el entorno de desarrollo; la UI de la Fase 1 solo se comprobó sintácticamente.
+
+---
+
+## Fuentes
+
+- *SpectraPLUS 5 Users Guide*, documento del proyecto: cap. 7 (vistas), cap. 8 (ventanas, promediado, retención de picos, solape, escalas, calibración, compensación de micrófono) y cap. 9 (Leq y estadística).
+- Normas citadas por nombre: IEC 61672-1, IEC 61260-1. Sus valores numéricos no se transcribieron del texto oficial.
