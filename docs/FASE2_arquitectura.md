@@ -11,8 +11,8 @@ Todo lo numérico de este documento (tablas de ventanas, factores de escala, rel
 
 | # | Entregable | Módulo | Estado |
 |---|-----------|--------|--------|
-| 1 | Ventanas FFT con constantes (CG, ENBW) | `core/windows.py` | por implementar |
-| 2 | Espectro de banda angosta con escalas amplitud / RMS / potencia / PSD | `core/spectrum.py` | por implementar |
+| 1 | Ventanas FFT con constantes (CG, ENBW) | `core/windows.py` | **implementado (v0.3)** |
+| 2 | Espectro de banda angosta con escalas amplitud / RMS / potencia / PSD / ASD | `core/spectrum.py` | **implementado (v0.3)** |
 | 3 | Promediado (lineal, exponencial, infinito) y retención de picos | `core/averaging.py` | por implementar |
 | 4 | Calibración y compensación de micrófono | `core/calibration.py` | extender `Calibration` |
 | 5 | Vista de espectro en tiempo real (RTA) y espectrograma | `ui/spectrum_view.py`, `ui/spectrogram_view.py` | por implementar |
@@ -185,6 +185,8 @@ con $W_X$ la respuesta analítica A, C o Z (dB) y $C_{\text{mic}}$ el offset del
 
 $$L_{\text{total}} = 10\log_{10}\!\left(\frac{1}{p_0^2\,\mathrm{ENBW}_{\text{bins}}}\sum_k P_k\,10^{\,(W_X(f_k)-C_{\text{mic}}(f_k))/10}\right)$$
 
+**Advertencia verificada (paso 2.1).** Cuando la ponderación varía con fuerza dentro del lóbulo principal de la ventana, el *máximo* de la FFT deja de ser el nivel del tono. A 100 Hz con N = 8192 y $f_s$ = 48 kHz, la curva A sube 0,82 dB por línea; con Flat-top el máximo se desplaza a una línea vecina y lee **+0,51 dB** de más. La suma de potencia de la ecuación anterior da +0,07 dB a 100 Hz y ≤ 0,01 dB desde 250 Hz. Regla de la interfaz: el nivel ponderado se muestra con la potencia total; el cursor sobre la traza muestra el valor de la línea, rotulado como tal.
+
 ### 4.5 Bandas fraccionarias desde la FFT (vista rápida)
 
 Para una banda $[f_1, f_2)$ se integra la PSD, con peso fraccionario en las líneas de borde:
@@ -312,7 +314,7 @@ Interfaz (Fase 2): `SpectrumView` (pyqtgraph, eje de frecuencia lineal o logarí
 
 | Paso | Contenido | Prueba que lo cierra |
 |------|-----------|----------------------|
-| 2.1 | `windows.py` y `spectrum.py` con las cuatro escalas | #1 a #4 |
+| 2.1 | `windows.py` y `spectrum.py` con las cuatro escalas | #1 a #4 y #7: **cumplidas** (56 tests) |
 | 2.2 | `averaging.py` y retención de picos | #7 y pruebas de caída |
 | 2.3 | Calibración y `MicCompensation` | #6 |
 | 2.4 | Validación cruzada FFT frente a sonómetro | #5 |

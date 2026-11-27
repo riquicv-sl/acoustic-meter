@@ -5,6 +5,8 @@ from .detectors import TimeWeighting, Calibration, level_db, P_REF
 from .statistics import LevelStatistics, leq_from_levels
 from .meter import SoundLevelMeter
 from .resampler import StreamingUpsampler, internal_rate
+from .windows import get_window, WindowSpec
+from .spectrum import SpectrumAnalyzer
 
 __all__ = [
     "FrequencyWeighting", "weighting_response_db",
