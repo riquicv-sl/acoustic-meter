@@ -8,6 +8,7 @@ from .resampler import StreamingUpsampler, internal_rate
 from .windows import get_window, WindowSpec
 from .spectrum import SpectrumAnalyzer
 from .averaging import SpectralAverager, PeakHold, PEAK_RATES
+from .fftbands import fractional_octave_from_fft
 from .calibration import (CalibrationResult, MicCompensation, measure_calibrator,
                           overload_detected, save_calibration, load_calibration)
 

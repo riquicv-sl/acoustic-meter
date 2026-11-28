@@ -38,6 +38,16 @@ class StreamingUpsampler:
         self._zi = np.zeros(len(h) - 1)
         self.delay = (n_taps - 1) / 2                    # muestras a la tasa nueva
 
+    def response_db(self, freqs, fs_out: float) -> np.ndarray:
+        """Respuesta en magnitud (dB) del interpolador para una señal de entrada de banda
+        base; fs_out es la tasa de salida. La ganancia de banda de paso es 0 dB."""
+        f = np.atleast_1d(np.asarray(freqs, dtype=float))
+        if self._h is None:
+            return np.zeros_like(f)
+        h = self._h / self.factor
+        _, resp = signal.freqz(h, worN=f, fs=fs_out)
+        return 20 * np.log10(np.maximum(np.abs(resp), 1e-12))
+
     def reset(self) -> None:
         if self._h is not None:
             self._zi = np.zeros(len(self._h) - 1)

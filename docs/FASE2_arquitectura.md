@@ -15,8 +15,9 @@ Todo lo numérico de este documento (tablas de ventanas, factores de escala, rel
 | 2 | Espectro de banda angosta con escalas amplitud / RMS / potencia / PSD / ASD | `core/spectrum.py` | **implementado (v0.3)** |
 | 3 | Promediado (lineal, exponencial, infinito) y retención de picos | `core/averaging.py` | **implementado (v0.4)** |
 | 4 | Calibración y compensación de micrófono | `core/calibration.py` | **implementado (v0.5)** |
-| 5 | Vista de espectro en tiempo real (RTA) y espectrograma | `ui/spectrum_view.py`, `ui/spectrogram_view.py` | por implementar |
-| 6 | Diálogo de calibración | `ui/calibration_dialog.py` | por implementar |
+| 5 | Bandas 1/1 y 1/3 desde la FFT y validación cruzada | `core/fftbands.py`, `tests/test_crossvalidation.py` | **implementado (v0.6)** |
+| 6 | Vista de espectro en tiempo real (RTA) y espectrograma | `ui/spectrum_view.py`, `ui/spectrogram_view.py` | por implementar |
+| 7 | Diálogo de calibración | `ui/calibration_dialog.py` | por implementar |
 
 Fuera de alcance (Fase 3 en adelante): analizador de octavas en la UI, exportación de reportes, fase y función de transferencia de dos canales.
 
@@ -197,6 +198,10 @@ $$\overline{p^2}_{\text{banda}} = \sum_{k:\ f_1 \le f_k < f_2} S_k\,\Delta f$$
 
 Una banda solo es válida si contiene al menos 3 líneas; con menos se oculta en vez de mostrar un valor poco fiable.
 
+**Implementado** en `fractional_octave_from_fft` (v0.6). Esta vista es orientativa: el banco IEC 61260 queda unos **+0,19 dB** por encima de las bandas integradas de la FFT, porque un Butterworth de orden $N$ con −3 dB en los bordes tiene un ancho de banda de ruido mayor que la banda ideal:
+
+$$\frac{B_{\text{ruido}}}{f_2-f_1}=\frac{\pi/2N}{\sin(\pi/2N)}\;\xrightarrow{N=3}\;1{,}047\;\Rightarrow\;+0{,}20\ \text{dB}$$
+
 ---
 
 ## 5. Promediado y retención de picos
@@ -334,6 +339,8 @@ Interfaz (Fase 2): `SpectrumView` (pyqtgraph, eje de frecuencia lineal o logarí
 | 5 | Ruido rosa: nivel total ponderado A por FFT frente a Leq(A) del sonómetro | Diferencia ≤ 0,5 dB (comprueba dos caminos independientes) |
 | 6 | Calibración con tono de 94 dB | Error ≤ 0,1 dB |
 | 7 | Streaming: resultado igual con distintos tamaños de bloque | Diferencia nula (≤ 1e-9) |
+| 5b | Cadena en streaming (remuestreo + IIR + detector) frente a la predicción con su propia respuesta en frecuencia | ≤ 0,01 dB (cumplida) |
+| 5c | Banco de octavas menos bandas FFT frente al exceso de ancho de banda de ruido calculado | ±0,12 dB (cumplida) |
 | 8 | CPU: FFT 8192 a 48 kHz, 50 % de solape, espectrograma abierto | Menos del 10 % de un núcleo |
 
 ---
@@ -345,7 +352,7 @@ Interfaz (Fase 2): `SpectrumView` (pyqtgraph, eje de frecuencia lineal o logarí
 | 2.1 | `windows.py` y `spectrum.py` con las cuatro escalas | #1 a #4 y #7: **cumplidas** (56 tests) |
 | 2.2 | `averaging.py` y retención de picos | estadística chi-cuadrado y caída en dB/s: **cumplidas** (74 tests) |
 | 2.3 | Calibración y `MicCompensation` | #6: **cumplida** (error ≤ 0,1 dB; 0,0016 dB medido; 99 tests) |
-| 2.4 | Validación cruzada FFT frente a sonómetro | #5 |
+| 2.4 | Validación cruzada FFT frente a sonómetro | #5: **cumplida** (ruido rosa ≤ 0,07 dB frente a ≤ 0,5 dB exigido; 124 tests) |
 | 2.5 | `SpectrumView`, `SpectrogramView` y `CalibrationDialog` | #8 y revisión visual en un equipo con PySide6 |
 
 ---
@@ -358,7 +365,8 @@ Estas observaciones salen de nuestras propias mediciones, no de la auditoría:
 2. **Memoria de percentiles.** `LevelStatistics` guarda una lista que crece sin límite (8 valores por segundo). Se cambiará por un histograma de clases de 0,1 dB, con memoria acotada.
 3. **Detector Impulse en bucle de Python.** Cuesta 3,9 % de CPU en total, aceptable ahora; se vectorizará si hace falta.
 4. **Rechazo de imágenes del remuestreador.** El filtro FIR tiene −100,6 dB por encima de 26 kHz y rizado de ±0,0001 dB en 0–20 kHz (medido), pero el test automático solo exige −60 dB; se endurecerá.
-5. **Interfaz sin ejecutar.** PySide6, pyqtgraph y sounddevice no están instalados en el entorno de desarrollo; la UI de la Fase 1 solo se comprobó sintácticamente.
+5. **Resultados de la validación cruzada (v0.6).** (a) Con ruido rosa, FFT y sonómetro difieren ≤ 0,07 dB en Z, C y A. (b) Con ruido blanco hasta Nyquist el sonómetro lee ≈ 0,25 dB menos que la FFT: se debe al corte del remuestreador (0,95 Nyquist) y a la desviación de la ponderación digital en agudos; la diferencia coincide con la prevista por las respuestas de los filtros (±0,03 dB), así que no es un error de la cadena en streaming. (c) Las bandas más altas (1/3 de 20 kHz: −0,06 dB; 1/1 de 16 kHz: −0,16 dB) quedan afectadas por el corte del remuestreador. (d) Los tests usan la misma realización de ruido para ambos caminos, por lo que la diferencia no incluye error estadístico de muestreo.
+6. **Interfaz sin ejecutar.** PySide6, pyqtgraph y sounddevice no están instalados en el entorno de desarrollo; la UI de la Fase 1 solo se comprobó sintácticamente.
 
 ---
 
