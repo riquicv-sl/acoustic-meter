@@ -4,8 +4,12 @@ from __future__ import annotations
 import numpy as np
 import pyqtgraph as pg
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import (QComboBox, QDockWidget, QGridLayout, QLabel,
-                               QMainWindow, QPushButton, QToolBar, QWidget)
+from PySide6.QtWidgets import (QComboBox, QDockWidget, QGridLayout, QLabel, QMainWindow,
+                               QPushButton, QTabWidget, QToolBar, QWidget)
+
+from acoustic_meter.ui.analysis_panel import AnalysisPanel
+from acoustic_meter.ui.spectrogram_view import SpectrogramView
+from acoustic_meter.ui.spectrum_view import SpectrumView
 
 DARK_QSS = """
 QMainWindow, QDockWidget, QWidget { background:#14181f; color:#d8dee9;
@@ -13,6 +17,10 @@ QMainWindow, QDockWidget, QWidget { background:#14181f; color:#d8dee9;
 QPushButton { background:#2b3442; border:1px solid #3b475a; padding:6px 14px; border-radius:4px; }
 QPushButton:hover { background:#36425a; }
 QLabel#big { font-size:34px; font-weight:600; color:#4cc9f0; }
+QTabWidget::pane { border:1px solid #2b3442; }
+QTabBar::tab { background:#1b212b; padding:6px 16px; border:1px solid #2b3442; }
+QTabBar::tab:selected { background:#2b3442; color:#4cc9f0; }
+QComboBox, QSpinBox, QDoubleSpinBox { background:#1b212b; border:1px solid #3b475a; padding:3px 6px; }
 """
 
 
@@ -23,6 +31,9 @@ class MainWindow(QMainWindow):
     stop_requested = Signal()
     weighting_changed = Signal(str)
     time_weighting_changed = Signal(str)
+    calibrate_requested = Signal()
+    analysis_changed = Signal(dict)
+    reset_requested = Signal()
 
     WAVE_SECONDS = 2.0
 
@@ -42,8 +53,10 @@ class MainWindow(QMainWindow):
         self.cmb_w = QComboBox(); self.cmb_w.addItems(["A", "C", "Z"])
         self.cmb_t = QComboBox(); self.cmb_t.addItems(["F", "S", "I"])
         self.btn = QPushButton("▶ Iniciar"); self.btn.setCheckable(True)
-        for w in (self.cmb_dev, self.cmb_w, self.cmb_t, self.btn):
+        self.btn_cal = QPushButton("Calibrar…")
+        for w in (self.cmb_dev, self.cmb_w, self.cmb_t, self.btn, self.btn_cal):
             tb.addWidget(w)
+        self.btn_cal.clicked.connect(self.calibrate_requested)
         self.btn.toggled.connect(self._on_toggle)
         self.cmb_w.currentTextChanged.connect(self.weighting_changed)
         self.cmb_t.currentTextChanged.connect(self.time_weighting_changed)
@@ -54,7 +67,28 @@ class MainWindow(QMainWindow):
         self.plot.setLabel("left", "Amplitud (FS)"); self.plot.setLabel("bottom", "Tiempo (s)")
         self.curve = self.plot.plot(pen=pg.mkPen("#4cc9f0", width=1))
         self.t_axis = np.linspace(-self.WAVE_SECONDS, 0, len(self._wave))
-        self.setCentralWidget(self.plot)
+
+        # --- pestañas: forma de onda, espectro, espectrograma ---
+        self.spectrum = SpectrumView()
+        self.spectrogram = SpectrogramView()
+        self.tabs = QTabWidget()
+        self.tabs.addTab(self.plot, "Forma de onda")
+        self.tabs.addTab(self.spectrum, "Espectro")
+        self.tabs.addTab(self.spectrogram, "Espectrograma")
+        self.tabs.currentChanged.connect(lambda _: self.spectrogram.redraw(force=True))
+        self.setCentralWidget(self.tabs)
+
+        # --- ajustes del análisis espectral (dock acoplable) ---
+        self.analysis = AnalysisPanel()
+        self.analysis.analysis_changed.connect(self.analysis_changed)
+        self.analysis.reset_requested.connect(self.reset_requested)
+        adock = QDockWidget("Análisis espectral", self); adock.setWidget(self.analysis)
+        self.addDockWidget(Qt.RightDockWidgetArea, adock)
+
+        # --- estado de calibración (permanente en la barra de estado) ---
+        self.lbl_cal = QLabel()
+        self.statusBar().addPermanentWidget(self.lbl_cal)
+        self.set_calibration_status(None)
 
         # --- panel de lecturas (dock acoplable) ---
         panel = QWidget(); grid = QGridLayout(panel)
@@ -79,6 +113,29 @@ class MainWindow(QMainWindow):
         self.lbl["L_inst"].setText(f"{result['L_inst']:.1f}")
         for k in ("Leq", "Lmax", "Lmin", "L10", "L50", "L90"):
             self.lbl[k].setText(f"{result['stats'][k]:.1f}")
+
+    def update_spectrum(self, frames: list) -> None:
+        """Recibe los cuadros de espectro completados con el último bloque de audio."""
+        if not frames:
+            return
+        for fr in frames:
+            self.spectrogram.push_frame(fr)
+        if self.tabs.currentWidget() is self.spectrum:
+            self.spectrum.update_frame(frames[-1])           # solo se dibuja lo visible
+        elif self.tabs.currentWidget() is self.spectrogram:
+            self.spectrogram.redraw()
+
+    def on_analysis_configured(self, freqs: np.ndarray, hop_s: float, scale: str) -> None:
+        self.spectrum.configure(freqs, scale)
+        self.spectrogram.configure(freqs, hop_s)
+
+    def set_calibration_status(self, text: str | None) -> None:
+        if text:
+            self.lbl_cal.setText(f"Calibrado: {text}")
+            self.lbl_cal.setStyleSheet("color:#7bd88f;")
+        else:
+            self.lbl_cal.setText("Sin calibrar: niveles relativos a plena escala = 1 Pa, no dB SPL reales")
+            self.lbl_cal.setStyleSheet("color:#ffb703;")
 
     def show_error(self, msg: str) -> None:
         self.statusBar().showMessage(f"Error: {msg}", 8000)

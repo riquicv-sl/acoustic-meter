@@ -16,8 +16,9 @@ Todo lo numérico de este documento (tablas de ventanas, factores de escala, rel
 | 3 | Promediado (lineal, exponencial, infinito) y retención de picos | `core/averaging.py` | **implementado (v0.4)** |
 | 4 | Calibración y compensación de micrófono | `core/calibration.py` | **implementado (v0.5)** |
 | 5 | Bandas 1/1 y 1/3 desde la FFT y validación cruzada | `core/fftbands.py`, `tests/test_crossvalidation.py` | **implementado (v0.6)** |
-| 6 | Vista de espectro en tiempo real (RTA) y espectrograma | `ui/spectrum_view.py`, `ui/spectrogram_view.py` | por implementar |
-| 7 | Diálogo de calibración | `ui/calibration_dialog.py` | por implementar |
+| 6 | Vista de espectro en tiempo real (RTA) y espectrograma | `ui/spectrum_view.py`, `ui/spectrogram_view.py` | **escrito (v0.7), sin ejecutar con Qt real** |
+| 7 | Diálogo de calibración | `ui/calibration_dialog.py` | **escrito (v0.7), sin ejecutar con Qt real** |
+| 8 | Cadena de análisis y lógica de visualización sin Qt | `controllers/spectrum_pipeline.py`, `ui/display_logic.py` | **implementado y probado (v0.7)** |
 
 Fuera de alcance (Fase 3 en adelante): analizador de octavas en la UI, exportación de reportes, fase y función de transferencia de dos canales.
 
@@ -328,6 +329,21 @@ Interfaz (Fase 2): `SpectrumView` (pyqtgraph, eje de frecuencia lineal o logarí
 
 ---
 
+### 7.1 Interfaz de la Fase 2 (v0.7)
+
+| Pieza | Responsabilidad | Prueba posible sin Qt |
+|-------|-----------------|-----------------------|
+| `SpectrumPipeline` | bloque → Pa → FFT → promedio → picos → `SpectrumFrame` (dB, total por Parseval, sobrecarga) | sí (`tests/test_display.py`) |
+| `LogResampler` | líneas de FFT → 512/1024 columnas log; máximo por columna en agudos, interpolación en graves | sí |
+| `SpectrogramBuffer` | matriz circular tiempo × frecuencia | sí |
+| `peak_frequency` | máximo con parábola sobre dB (error < 0,15 bin con Hann) | sí |
+| `log_freq_ticks`, `freq_label` | marcas 20 … 20k | sí |
+| `SpectrumView`, `SpectrogramView`, `AnalysisPanel`, `CalibrationDialog`, `MainWindow` | dibujo y señales | **no**: requieren PySide6 |
+
+Decisiones: (1) la retención de picos opera sobre el espectro **promediado** (la traza visible), así la traza de picos nunca queda bajo ella; con la potencia cruda de cada cuadro y caída rápida podía quedar por debajo de un promedio lento. (2) En eje logarítmico el espectro se dibuja remuestreado (máximo por columna), no línea a línea ni con el decimado automático de pyqtgraph, que supone espaciado uniforme y deformaría los graves. (3) Solo se dibuja la pestaña visible; el espectrograma acumula siempre y redibuja como máximo cada 40 ms. (4) Sin calibrar, la barra de estado lo indica y los niveles son relativos a plena escala = 1 Pa. (5) La calibración aceptada se guarda en `~/.acoustic_meter/calibration.json` y se recarga al iniciar, con aviso de recalibrar si cambió la ganancia de entrada.
+
+---
+
 ## 8. Plan de pruebas y criterios de aceptación
 
 | # | Prueba | Criterio |
@@ -341,7 +357,7 @@ Interfaz (Fase 2): `SpectrumView` (pyqtgraph, eje de frecuencia lineal o logarí
 | 7 | Streaming: resultado igual con distintos tamaños de bloque | Diferencia nula (≤ 1e-9) |
 | 5b | Cadena en streaming (remuestreo + IIR + detector) frente a la predicción con su propia respuesta en frecuencia | ≤ 0,01 dB (cumplida) |
 | 5c | Banco de octavas menos bandas FFT frente al exceso de ancho de banda de ruido calculado | ±0,12 dB (cumplida) |
-| 8 | CPU: FFT 8192 a 48 kHz, 50 % de solape, espectrograma abierto | Menos del 10 % de un núcleo |
+| 8 | CPU: FFT 8192 a 48 kHz, 50 % de solape, espectrograma abierto | Menos del 10 % de un núcleo (cálculo medido: **0,15 %** con promedio y picos; el dibujo no está medido) |
 
 ---
 
@@ -353,7 +369,7 @@ Interfaz (Fase 2): `SpectrumView` (pyqtgraph, eje de frecuencia lineal o logarí
 | 2.2 | `averaging.py` y retención de picos | estadística chi-cuadrado y caída en dB/s: **cumplidas** (74 tests) |
 | 2.3 | Calibración y `MicCompensation` | #6: **cumplida** (error ≤ 0,1 dB; 0,0016 dB medido; 99 tests) |
 | 2.4 | Validación cruzada FFT frente a sonómetro | #5: **cumplida** (ruido rosa ≤ 0,07 dB frente a ≤ 0,5 dB exigido; 124 tests) |
-| 2.5 | `SpectrumView`, `SpectrogramView` y `CalibrationDialog` | #8 y revisión visual en un equipo con PySide6 |
+| 2.5 | `SpectrumView`, `SpectrogramView` y `CalibrationDialog` | #8 (cálculo: **cumplida**, 0,15 % de un núcleo); **pendiente**: ejecución y revisión visual en un equipo con PySide6 (144 tests; las vistas solo se ejercitaron con Qt simulado) |
 
 ---
 
@@ -366,7 +382,7 @@ Estas observaciones salen de nuestras propias mediciones, no de la auditoría:
 3. **Detector Impulse en bucle de Python.** Cuesta 3,9 % de CPU en total, aceptable ahora; se vectorizará si hace falta.
 4. **Rechazo de imágenes del remuestreador.** El filtro FIR tiene −100,6 dB por encima de 26 kHz y rizado de ±0,0001 dB en 0–20 kHz (medido), pero el test automático solo exige −60 dB; se endurecerá.
 5. **Resultados de la validación cruzada (v0.6).** (a) Con ruido rosa, FFT y sonómetro difieren ≤ 0,07 dB en Z, C y A. (b) Con ruido blanco hasta Nyquist el sonómetro lee ≈ 0,25 dB menos que la FFT: se debe al corte del remuestreador (0,95 Nyquist) y a la desviación de la ponderación digital en agudos; la diferencia coincide con la prevista por las respuestas de los filtros (±0,03 dB), así que no es un error de la cadena en streaming. (c) Las bandas más altas (1/3 de 20 kHz: −0,06 dB; 1/1 de 16 kHz: −0,16 dB) quedan afectadas por el corte del remuestreador. (d) Los tests usan la misma realización de ruido para ambos caminos, por lo que la diferencia no incluye error estadístico de muestreo.
-6. **Interfaz sin ejecutar.** PySide6, pyqtgraph y sounddevice no están instalados en el entorno de desarrollo; la UI de la Fase 1 solo se comprobó sintácticamente.
+6. **Interfaz sin ejecutar.** PySide6, pyqtgraph y sounddevice no están instalados en el entorno de desarrollo. La UI de las Fases 1 y 2 se comprobó con compilación y con un arnés de Qt simulado que ejercita las señales, el controlador y la persistencia de la calibración; **no** detecta errores de la API real de Qt/pyqtgraph ni problemas visuales. Primera ejecución real: `python run.py`.
 
 ---
 

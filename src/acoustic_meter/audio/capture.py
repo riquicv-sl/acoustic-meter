@@ -69,3 +69,47 @@ class AudioWorker(QThread):
     def stop(self) -> None:
         self._running = False
         self.wait(2000)
+
+
+class CalibrationRecorder(QThread):
+    """Graba `seconds` s del dispositivo (fracción de plena escala) para calibrar.
+
+    Emite progress(0..1) y, al terminar, finished_ok(muestras float32) o error(mensaje).
+    Se puede cancelar con cancel().
+    """
+
+    progress = Signal(float)
+    finished_ok = Signal(object)
+    error = Signal(str)
+
+    def __init__(self, device: int | None, fs: int, seconds: float = 5.0, parent=None):
+        super().__init__(parent)
+        self.device, self.fs, self.seconds = device, fs, float(seconds)
+        self._chunks: list[np.ndarray] = []
+        self._cancel = False
+
+    def _callback(self, indata, frames, time_info, status):
+        self._chunks.append(indata[:, 0].copy())
+
+    def cancel(self) -> None:
+        self._cancel = True
+
+    def run(self) -> None:
+        if sd is None:
+            self.error.emit("sounddevice no está instalado")
+            return
+        target = int(self.seconds * self.fs)
+        got = 0
+        try:
+            with sd.InputStream(device=self.device, channels=1, samplerate=self.fs,
+                                dtype="float32", callback=self._callback):
+                while got < target and not self._cancel:
+                    self.msleep(50)
+                    got = sum(len(c) for c in self._chunks)
+                    self.progress.emit(min(1.0, got / target))
+        except Exception as exc:
+            self.error.emit(str(exc))
+            return
+        if self._cancel:
+            return
+        self.finished_ok.emit(np.concatenate(self._chunks)[:target])
