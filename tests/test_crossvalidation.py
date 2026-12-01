@@ -130,12 +130,17 @@ def test_pink_noise_fft_vs_slm_within_0p15_db(wk):
 
 @pytest.mark.parametrize("wk", ["Z", "C", "A"])
 def test_white_noise_gap_is_explained_by_filter_response(wk):
-    """Con ruido blanco hasta Nyquist el sonómetro lee ~0.25 dB menos que la FFT. Causa: corte
-    del remuestreador (0.95 Nyquist) y desviación de la ponderación digital en agudos. Se verifica
-    que la diferencia medida coincide con la prevista por las respuestas de los filtros."""
+    """Con ruido blanco hasta Nyquist el sonómetro lee menos que la FFT por el corte del
+    remuestreador (0,95 Nyquist): en Z unos -0,2 dB. Con ponderación A o C esa banda (22,8-24 kHz)
+    pesa muy poco y, desde la corrección del diseño digital (auditoría #005), la diferencia cae
+    de -0,26 dB a -0,04 dB. En todos los casos coincide con la prevista por las respuestas de los
+    filtros (±0,03 dB), de modo que no queda error sin explicar."""
     medida = slm_leq("white", wk) - fft_total_level("white", wk)
     prevista = predicted_slm_level("white", wk) - ideal_level("white", wk)
-    assert -0.40 < medida < -0.15
+    if wk == "Z":
+        assert -0.40 < medida < -0.15
+    else:
+        assert abs(medida) < 0.10
     assert medida == pytest.approx(prevista, abs=0.03)
 
 

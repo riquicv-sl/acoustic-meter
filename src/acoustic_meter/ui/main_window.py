@@ -5,9 +5,10 @@ import numpy as np
 import pyqtgraph as pg
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (QComboBox, QDockWidget, QGridLayout, QLabel, QMainWindow,
-                               QPushButton, QTabWidget, QToolBar, QWidget)
+                               QMessageBox, QPushButton, QTabWidget, QToolBar, QWidget)
 
 from acoustic_meter.ui.analysis_panel import AnalysisPanel
+from acoustic_meter.ui.display_logic import reset_notice
 from acoustic_meter.ui.spectrogram_view import SpectrogramView
 from acoustic_meter.ui.spectrum_view import SpectrumView
 
@@ -58,8 +59,16 @@ class MainWindow(QMainWindow):
             tb.addWidget(w)
         self.btn_cal.clicked.connect(self.calibrate_requested)
         self.btn.toggled.connect(self._on_toggle)
-        self.cmb_w.currentTextChanged.connect(self.weighting_changed)
-        self.cmb_t.currentTextChanged.connect(self.time_weighting_changed)
+        self._elapsed_s = 0.0                    # duración acumulada de la medición (s)
+        self._reverting = False
+        self._last_choice = {self.cmb_w: self.cmb_w.currentText(),
+                             self.cmb_t: self.cmb_t.currentText()}
+        self.cmb_w.currentTextChanged.connect(
+            lambda t: self._guarded_change(self.cmb_w, "la ponderación en frecuencia",
+                                           self.weighting_changed, t))
+        self.cmb_t.currentTextChanged.connect(
+            lambda t: self._guarded_change(self.cmb_t, "la ponderación temporal",
+                                           self.time_weighting_changed, t))
 
         # --- forma de onda (pyqtgraph) ---
         self.plot = pg.PlotWidget(background="#0e1117")
@@ -99,7 +108,29 @@ class MainWindow(QMainWindow):
         dock = QDockWidget("Lecturas (dB)", self); dock.setWidget(panel)
         self.addDockWidget(Qt.RightDockWidgetArea, dock)
 
+    def _guarded_change(self, combo, what: str, signal, text: str) -> None:
+        """Avisa de que el cambio reinicia los estadísticos; permite cancelarlo si hay datos."""
+        if self._reverting:
+            return
+        action, msg = reset_notice(self.btn.isChecked(), self._elapsed_s, what)
+        if action == "confirm":
+            answer = QMessageBox.question(
+                self, "Reiniciar estadísticos", msg,
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No)
+            if answer != QMessageBox.StandardButton.Yes:
+                self._reverting = True                   # vuelve al valor anterior sin emitir
+                combo.setCurrentText(self._last_choice[combo])
+                self._reverting = False
+                return
+        elif action == "status":
+            self.statusBar().showMessage(msg, 6000)
+        self._last_choice[combo] = text
+        signal.emit(text)
+
     def _on_toggle(self, on: bool):
+        if on:
+            self._elapsed_s = 0.0
         self.btn.setText("■ Detener" if on else "▶ Iniciar")
         (self.start_requested.emit(self.cmb_dev.currentData()) if on
          else self.stop_requested.emit())
@@ -110,6 +141,7 @@ class MainWindow(QMainWindow):
         self._wave = np.roll(self._wave, -n); self._wave[-n:] = block
         step = max(1, len(self._wave) // 4000)           # decimación visual
         self.curve.setData(self.t_axis[::step], self._wave[::step])
+        self._elapsed_s = float(result["stats"].get("T", 0.0))
         self.lbl["L_inst"].setText(f"{result['L_inst']:.1f}")
         for k in ("Leq", "Lmax", "Lmin", "L10", "L50", "L90"):
             self.lbl[k].setText(f"{result['stats'][k]:.1f}")

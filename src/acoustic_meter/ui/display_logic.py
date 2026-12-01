@@ -118,3 +118,25 @@ def freq_label(x_log: float) -> str:
     if not any(abs(f - m) < 1e-6 * m for m in MAJOR_TICKS):
         return ""
     return f"{f / 1000:g}k" if f >= 1000 else f"{f:g}"
+
+
+# ------------------------------------------------------------------ aviso de reinicio de estadísticos
+CONFIRM_AFTER_S = 5.0
+
+
+def reset_notice(running: bool, elapsed_s: float, what: str,
+                 threshold_s: float = CONFIRM_AFTER_S) -> tuple[str, str]:
+    """Decide cómo avisar de que cambiar un ajuste del sonómetro reinicia los estadísticos.
+
+    Devuelve (accion, mensaje): 'none' (parado: no hay nada que perder), 'status' (mensaje en la
+    barra de estado) o 'confirm' (diálogo con opción de cancelar, si hay >= threshold_s acumulados).
+    Cambiar la ponderación o la constante de tiempo crea un medidor nuevo: Leq, Lmax, Lmin,
+    L10/L50/L90, Lpeak y SEL vuelven a cero, y también el promedio y los picos del espectro.
+    """
+    if not running:
+        return "none", ""
+    if elapsed_s >= threshold_s:
+        return "confirm", (f"Cambiar {what} reinicia los estadísticos de la medición "
+                           f"(Leq, Lmax, Lmin, L10/L50/L90, Lpeak, SEL) y el promedio del espectro. "
+                           f"Se perderán {elapsed_s:.0f} s acumulados. ¿Continuar?")
+    return "status", f"Se cambió {what}: los estadísticos se reiniciaron."

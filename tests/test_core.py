@@ -35,7 +35,8 @@ def test_analytic_weighting_matches_iec_table():
 def test_digital_weighting_within_class1(kind, ref):
     w = FrequencyWeighting(kind, FS)
     resp = w.response_db(FREQS)
-    # Tolerancias Clase 1: +-1.1 dB (<=4k), +-1.6 dB (8k) -> usamos margen propio
+    # Margen propio (0,3 dB hasta 4 kHz, 1 dB por encima). La comparación con los límites de la
+    # norma y el error <= 0,05 dB están en test_weighting_iec.py.
     tol = np.where(FREQS <= 4000, 0.3, 1.0)
     assert np.all(np.abs(resp - ref) <= tol), (resp - ref)
 

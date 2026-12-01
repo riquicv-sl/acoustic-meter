@@ -26,12 +26,23 @@ def test_upsampler_preserves_amplitude_and_rejects_images():
     up = StreamingUpsampler(2)
     y = up.process(tone(10000, 1.0, 1.0, FS_IN))[4000:-4000]      # sin transitorios
     assert np.sqrt(np.mean(y ** 2)) == pytest.approx(1 / np.sqrt(2), rel=0.01)
-    # La imagen en fs_in - 10 kHz = 38 kHz debe quedar >60 dB por debajo
+    # La imagen en fs_in - 10 kHz = 38 kHz debe quedar >90 dB por debajo (medido: -100 dB;
+    # auditoría #005 pidió endurecer el criterio de -60 a -90 dB)
     spec = np.abs(np.fft.rfft(y * np.hanning(len(y))))
     f = np.fft.rfftfreq(len(y), 1 / FS_INT)
     main = spec[np.argmin(np.abs(f - 10000))]
     img = spec[np.argmin(np.abs(f - 38000))]
-    assert 20 * np.log10(img / main) < -60
+    assert 20 * np.log10(img / main) < -90
+
+
+def test_upsampler_frequency_response_stopband_and_passband():
+    """Respuesta del FIR en toda la banda: rechazo >= 90 dB desde 26 kHz hasta Nyquist
+    (cualquier imagen de una señal de hasta 22 kHz cae ahí) y rizado <= 0,001 dB hasta 20 kHz."""
+    up = StreamingUpsampler(2)
+    fs_stop = np.linspace(26000, FS_INT / 2, 4000)
+    assert up.response_db(fs_stop, FS_INT).max() < -90
+    fs_pass = np.linspace(0, 20000, 4000)
+    assert np.abs(up.response_db(fs_pass, FS_INT)).max() < 0.001
 
 
 def test_upsampler_streaming_equals_block():
@@ -44,12 +55,13 @@ def test_upsampler_streaming_equals_block():
 
 @pytest.mark.parametrize("kind", ["A", "C"])
 def test_weighting_96k_close_to_design_goal_up_to_20k(kind):
+    """Con el diseño corregido (auditoría #005, H-013) el error es <= 0,05 dB en todas las
+    frecuencias altas; antes era de hasta 2,1 dB. Detalle normativo en test_weighting_iec.py."""
     f = np.array([8000, 10000, 12500, 16000, 20000])
     err = FrequencyWeighting(kind, FS_INT).response_db(f) - weighting_response_db(f, kind)
-    assert np.all(np.abs(err) <= np.array([0.3, 0.5, 0.6, 1.3, 2.2])), err
-    # mejora respecto a 48 kHz en 16 y 20 kHz
+    assert np.all(np.abs(err) <= 0.05), err
     err48 = FrequencyWeighting(kind, FS_IN).response_db(f) - weighting_response_db(f, kind)
-    assert np.all(np.abs(err[3:]) < np.abs(err48[3:]) / 2)
+    assert np.all(np.abs(err48) <= 0.15), err48            # el ajuste también sirve a 48 kHz
 
 
 def test_meter_48k_input_a_weighting_16k():

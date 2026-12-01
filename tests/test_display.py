@@ -176,3 +176,14 @@ def test_log_ticks_zoomed_range_and_labels():
     major, minor = log_freq_ticks(np.log10(900.0), np.log10(2100.0))
     assert [freq_label(v) for v in major] == ["1k", "2k"]
     assert len(minor) == 1                                  # 900 Hz
+
+
+# ------------------------------------------------------------------ aviso de reinicio (auditoría #005)
+def test_reset_notice_decisions():
+    from acoustic_meter.ui.display_logic import reset_notice
+    assert reset_notice(False, 100.0, "la ponderación en frecuencia")[0] == "none"      # parado
+    acc, msg = reset_notice(True, 2.0, "la ponderación en frecuencia")
+    assert acc == "status" and "reiniciaron" in msg
+    acc, msg = reset_notice(True, 125.0, "la ponderación temporal")
+    assert acc == "confirm" and "125 s" in msg and "L10/L50/L90" in msg
+    assert reset_notice(True, 5.0, "x")[0] == "confirm" and reset_notice(True, 4.99, "x")[0] == "status"

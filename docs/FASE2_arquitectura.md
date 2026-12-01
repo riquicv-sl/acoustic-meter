@@ -66,6 +66,35 @@ SpectraPLUS interpola con spline cúbica y advierte en su propio manual de «exc
 
 Comportamiento implementado (`MicCompensation`): la tabla pasa exactamente por sus puntos; fuera de su rango **se mantiene el valor del extremo** (no se extrapola); la continua (0 Hz) toma el offset del primer punto; el comentario `;SPLINE OFF` cambia a interpolación lineal en log f; se aceptan separadores de tabulador o espacios y coma decimal (`2,25`); se rechazan tablas con menos de 3 puntos, frecuencias repetidas, decrecientes, nulas o no finitas, indicando la línea del error. Una prueba con un escalón de 0 a 10 dB confirma que PCHIP no sobreoscila (la curva queda entre 0 y 10 dB y es monótona).
 
+### 2.5 Ponderación digital A/C con corrección de alabeo (auditoría #005, H-013)
+
+La transformada bilineal hace que la respuesta digital en $f$ sea la analógica en
+
+$$f_a=\frac{f_s}{\pi}\tan\!\left(\frac{\pi f}{f_s}\right)$$
+
+(a 20 kHz con $f_s=96$ kHz, $f_a=23{,}4$ kHz: la curva cae antes de lo debido). Opciones comparadas:
+
+| Opción | Ventaja | Inconveniente | Decisión |
+|--------|---------|---------------|----------|
+| Bilineal directa (diseño anterior) | Simple | Error de −2,10 dB a 20 kHz (96 kHz) | Descartada |
+| Pre-alabeo en una frecuencia | Exacta en un punto | Empeora el resto; en A hay 4 polos distintos | Descartada |
+| **Ajuste de polos y ceros de alta frecuencia por mínimos cuadrados en dB** | Error ≤ 0,03 dB en 10 Hz–20 kHz; misma estructura (secciones SOS) | Coeficientes calculados numéricamente | **Elegida** |
+
+Se ajustan las frecuencias de los polos reales y la posición de los 2 ceros que la bilineal fija en Nyquist, sobre 10 Hz–máx(20 kHz; 0,4 $f_s$). Los coeficientes de 88,2, 96, 176,4 y 192 kHz están incrustados; otras tasas se ajustan al vuelo (~1 s). Los polos siguen siendo reales y estables ($|z|<1$).
+
+| Frecuencia (Hz) | Error anterior (dB) | Error nuevo A (dB) | Error nuevo C (dB) |
+|-----------------|--------------------|--------------------|--------------------|
+| 4000 | −0,01 | −0,011 | −0,016 |
+| 8000 | −0,12 | −0,021 | −0,020 |
+| 10000 | −0,26 | −0,011 | −0,009 |
+| 12500 | −0,53 | +0,007 | +0,010 |
+| 16000 | −1,11 | +0,028 | +0,030 |
+| 20000 | −2,10 | +0,029 | +0,029 |
+
+(96 kHz, respecto a la respuesta analítica; error máximo en toda la rejilla de 10 Hz a 20 kHz: 0,032 dB en A y 0,033 dB en C.) Por encima de 20 kHz la norma no impone máscara; la respuesta queda como máximo 1,9 dB sobre la analítica hasta Nyquist.
+
+**Cotejo con la norma.** Los límites de clase 1 de la Tabla 2 de **IEC 61672-1:2002** se leyeron del texto de IS 15575 (Part 1):2005, adopción idéntica (lectura con OCR; solo se usaron las filas legibles, en `tests/test_weighting_iec.py`). Resultado: **el diseño anterior ya cumplía esa máscara** (por ejemplo, −1,11 dB a 16 kHz frente a un límite inferior de −17 dB), de modo que la corrección no era necesaria para pasar esa tabla, pero consumía entre 0,5 y 2 dB del margen de la tolerancia (que debe cubrir también micrófono y caja del instrumento). **La edición 2013 (vigente) no se verificó**: endurece algunos límites de agudos y su texto no estaba disponible. Los valores de la tabla corresponden a las frecuencias exactas de tercio de octava (12,589 Hz, no 12,5 Hz).
+
 ---
 
 ## 3. Flujo de señal
@@ -359,6 +388,10 @@ Decisiones: (1) la retención de picos opera sobre el espectro **promediado** (l
 | 5c | Banco de octavas menos bandas FFT frente al exceso de ancho de banda de ruido calculado | ±0,12 dB (cumplida) |
 | 8 | CPU: FFT 8192 a 48 kHz, 50 % de solape, espectrograma abierto | Menos del 10 % de un núcleo (cálculo medido: **0,15 %** con promedio y picos; el dibujo no está medido) |
 
+### 8.1 Resultados de la validación cruzada (paso 2.4)
+
+(a) Con ruido rosa, FFT y sonómetro difieren ≤ 0,07 dB en Z, C y A. (b) Con ruido blanco hasta Nyquist el sonómetro leía ≈ 0,25 dB menos que la FFT por el corte del remuestreador (0,95 Nyquist) y por la desviación de la ponderación digital en agudos; tras corregir el diseño de las ponderaciones (§2.5) queda −0,04 dB en A y C y ≈ −0,2 dB en Z (solo el remuestreador). En todos los casos coincide con la prevista por las respuestas de los filtros (±0,03 dB), así que no es un error de la cadena en streaming. (c) Las bandas más altas (1/3 de 20 kHz: −0,06 dB; 1/1 de 16 kHz: −0,16 dB) quedan afectadas por el corte del remuestreador. (d) Los tests usan la misma realización de ruido para ambos caminos, por lo que la diferencia no incluye error estadístico de muestreo.
+
 ---
 
 ## 9. Hoja de ruta de la Fase 2
@@ -373,20 +406,31 @@ Decisiones: (1) la retención de picos opera sobre el espectro **promediado** (l
 
 ---
 
-## 10. Limitaciones conocidas del núcleo v0.2
+## 10. Limitaciones conocidas y estado de las observaciones de auditoría
 
-Estas observaciones salen de nuestras propias mediciones, no de la auditoría:
+Resueltas en v0.8 (auditoría #005):
 
-1. **Ponderación A digital a 96 kHz.** Frente al valor de diseño analítico, el error es −0,53 dB a 12,5 kHz, −1,11 dB a 16 kHz y −2,10 dB a 20 kHz. Es mucho mejor que a 48 kHz (−6,5 y −15,9 dB a 16 y 20 kHz), y según los límites de clase 1 que recuerdo cae dentro de tolerancia, pero **conviene confirmar esos límites en el texto de la norma**. Mejora posible: diseñar el filtro con corrección de alabeo.
-2. **Memoria de percentiles.** `LevelStatistics` guarda una lista que crece sin límite (8 valores por segundo). Se cambiará por un histograma de clases de 0,1 dB, con memoria acotada.
-3. **Detector Impulse en bucle de Python.** Cuesta 3,9 % de CPU en total, aceptable ahora; se vectorizará si hace falta.
-4. **Rechazo de imágenes del remuestreador.** El filtro FIR tiene −100,6 dB por encima de 26 kHz y rizado de ±0,0001 dB en 0–20 kHz (medido), pero el test automático solo exige −60 dB; se endurecerá.
-5. **Resultados de la validación cruzada (v0.6).** (a) Con ruido rosa, FFT y sonómetro difieren ≤ 0,07 dB en Z, C y A. (b) Con ruido blanco hasta Nyquist el sonómetro lee ≈ 0,25 dB menos que la FFT: se debe al corte del remuestreador (0,95 Nyquist) y a la desviación de la ponderación digital en agudos; la diferencia coincide con la prevista por las respuestas de los filtros (±0,03 dB), así que no es un error de la cadena en streaming. (c) Las bandas más altas (1/3 de 20 kHz: −0,06 dB; 1/1 de 16 kHz: −0,16 dB) quedan afectadas por el corte del remuestreador. (d) Los tests usan la misma realización de ruido para ambos caminos, por lo que la diferencia no incluye error estadístico de muestreo.
-6. **Interfaz sin ejecutar.** PySide6, pyqtgraph y sounddevice no están instalados en el entorno de desarrollo. La UI de las Fases 1 y 2 se comprobó con compilación y con un arnés de Qt simulado que ejercita las señales, el controlador y la persistencia de la calibración; **no** detecta errores de la API real de Qt/pyqtgraph ni problemas visuales. Primera ejecución real: `python run.py`.
+| Observación | Resolución | Prueba |
+|-------------|------------|--------|
+| H-011 Memoria de percentiles | `LevelStatistics` usa un histograma de 0,1 dB (−20…160 dB, 1800 contadores, 14 KB constantes) | `test_statistics_hist.py`: error ≤ 0,05 dB frente al percentil exacto de rango más cercano (≤ 0,1 dB frente al interpolado); 8 h simuladas (230 400 niveles) sin crecimiento de memoria |
+| H-013 Ponderación A/C en agudos | Diseño con corrección de alabeo (§2.5); error ≤ 0,03 dB hasta 20 kHz; cotejo con la Tabla 2 de IEC 61672-1:2002 | `test_weighting_iec.py` |
+| Rechazo del remuestreador | Test endurecido de −60 a −90 dB (medido −100 dB; rechazo ≥ 90 dB de 26 kHz a Nyquist; rizado ≤ 0,001 dB hasta 20 kHz) | `test_audit1.py` |
+| Cambio de ponderación reinicia estadísticos | Mensaje en la barra de estado, o confirmación con opción de cancelar si hay ≥ 5 s acumulados | `test_display.py::test_reset_notice_decisions` y arnés de Qt simulado |
+
+Pendientes:
+
+1. **Interfaz sin ejecutar con Qt real (H-012).** PySide6, pyqtgraph y sounddevice no están instalados en el entorno de desarrollo. La UI se comprobó con compilación y con un arnés de Qt simulado (señales, controlador, persistencia de la calibración, avisos); **no** detecta errores de la API real de Qt/pyqtgraph ni problemas visuales. Primera ejecución real: `python run.py`.
+2. **Límites de clase 1 de la edición 2013.** Solo se cotejó la edición 2002 (Tabla 2), y solo las filas legibles. Falta la Tabla 3 de IEC 61672-1:2013 completa (34 frecuencias, clase 1 y 2).
+3. **Detector Impulse en bucle de Python.** Cuesta 3,9 % de CPU en total; se vectorizará si hace falta.
+4. **Hueco con ruido blanco hasta Nyquist.** Con ponderación Z el sonómetro lee ≈ 0,2 dB menos que la FFT por el corte del remuestreador (0,95 Nyquist); con A o C es −0,04 dB.
+5. **Tolerancias de la caja completa.** Los límites de la norma se aplican al instrumento completo (micrófono, preamplificador, detectores); aquí solo se verifica el filtro digital.
 
 ---
 
 ## Fuentes
 
 - *SpectraPLUS 5 Users Guide*, documento del proyecto: cap. 7 (vistas), cap. 8 (ventanas, promediado, retención de picos, solape, escalas, calibración, compensación de micrófono) y cap. 9 (Leq y estadística).
-- Normas citadas por nombre: IEC 61672-1, IEC 61260-1. Sus valores numéricos no se transcribieron del texto oficial.
+- Normas citadas por nombre: IEC 61672-1, IEC 61260-1. El texto oficial no se consultó.
+- Límites de clase 1 (§2.5): IEC 61672-1:2002, Tabla 2, leída de *IS 15575 (Part 1): 2005* (adopción idéntica), https://law.resource.org/pub/in/bis/S04/is.15575.1.2005.pdf; lectura con OCR, solo filas legibles.
+- Valores nominales de ponderación C en agudos: NTi Audio, *Frequency weightings for sound level measurements* (IEC 61672:2014), https://www.nti-audio.com/en/support/know-how/frequency-weightings-for-sound-level-measurements.
+- No verificado: IEC 61672-1:2013, Tabla 3 (edición vigente, límites más estrictos en agudos).
